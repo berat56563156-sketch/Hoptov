@@ -1,0 +1,160 @@
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+local HttpService = game:GetService("HttpService")
+
+-- // Save File and Discord Config
+local SAVE_FILE = "Hoptov_BallSettings.json"
+local DISCORD_LINK = "https://discord.gg/jf7h9R8Br"
+
+-- // Default Settings
+local BallSettings = {
+    Size = 15,
+    Transparency = 0.5
+}
+
+-- // Save Settings Function
+local function saveSettings()
+    if writefile then
+        local success, encoded = pcall(function()
+            return HttpService:JSONEncode(BallSettings)
+        end)
+        if success then
+            writefile(SAVE_FILE, encoded)
+        end
+    end
+end
+
+-- // Load Settings Function
+local function loadSettings()
+    if readfile and isfile and isfile(SAVE_FILE) then
+        local success, decoded = pcall(function()
+            return HttpService:JSONDecode(readfile(SAVE_FILE))
+        end)
+        if success and type(decoded) == "table" then
+            BallSettings.Size = math.clamp(decoded.Size or 15, 1, 30)
+            BallSettings.Transparency = decoded.Transparency or 0.5
+        end
+    end
+end
+
+-- Load previous configurations on startup
+loadSettings()
+
+-- // Window and Tab Setup
+local Window = WindUI:CreateWindow({
+    Title = "Ball Hitbox Expander | Made by Hoptov",
+    Icon = "star",
+    Theme = "Dark",
+    
+    -- // Open Button Configs (Updated to "Hoptov" and Scale 1)
+    OpenButton = {
+        Title = "Hoptov", -- Changes text to "Hoptov"
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Enabled = true,
+        Draggable = true,
+        OnlyMobile = false,
+        Scale = 1, -- Set scale to 1
+
+        Color = ColorSequence.new(
+            Color3.fromHex("#30FF6A"),
+            Color3.fromHex("#e7ff2f")
+        ),
+    },
+})
+
+local Tab = Window:Tab({
+    Title = "Main",
+    Icon = "home"
+})
+
+-- // Discord Server Button
+Tab:Button({
+    Title = "Join Discord Server",
+    Desc = "Click to copy the Discord invite link!",
+    Callback = function()
+        if setclipboard then
+            setclipboard(DISCORD_LINK)
+            WindUI:Notify({
+                Title = "Discord Link",
+                Content = "Link successfully copied to clipboard!",
+                Duration = 3
+            })
+        else
+            WindUI:Notify({
+                Title = "Error",
+                Content = "Your executor does not support clipboard: " .. DISCORD_LINK,
+                Duration = 5
+            })
+        end
+    end
+})
+
+Tab:Space()
+
+-- // Size Adjustment Slider (Max 30)
+Tab:Slider({
+    Title = "Ball Size",
+    Step = 1,
+    Value = {
+        Min = 1,
+        Max = 30,
+        Default = BallSettings.Size,
+    },
+    Callback = function(value)
+        BallSettings.Size = value
+        saveSettings() -- Save on changes
+        
+        for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+            if obj:IsA("BasePart") and obj.Name == "Ball" then
+                obj.Size = Vector3.new(value, value, value)
+            end
+        end
+    end,
+})
+
+Tab:Space()
+
+-- // Transparency Adjustment Slider
+Tab:Slider({
+    Title = "Ball Transparency",
+    Step = 1,
+    Value = {
+        Min = 0,
+        Max = 100,
+        Default = BallSettings.Transparency * 100,
+    },
+    Callback = function(value)
+        local convertedTrans = value / 100
+        BallSettings.Transparency = convertedTrans
+        saveSettings() -- Save on changes
+        
+        for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+            if obj:IsA("BasePart") and obj.Name == "Ball" then
+                obj.Transparency = convertedTrans
+            end
+        end
+    end,
+})
+
+-- // Background Ball Control Function
+local function setupBall(ball)
+    if not (ball:IsA("BasePart") and ball.Name == "Ball") then
+        return
+    end
+
+    ball.Size = Vector3.new(BallSettings.Size, BallSettings.Size, BallSettings.Size)
+    ball.Transparency = BallSettings.Transparency
+    ball.CanCollide = false
+
+    ball:GetPropertyChangedSignal("CanCollide"):Connect(function()
+        if ball.Parent and ball.CanCollide then
+            ball.CanCollide = false
+        end
+    end)
+end
+
+-- Process existing balls and listen for new ones
+for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+    setupBall(obj)
+end
+game:GetService("Workspace").DescendantAdded:Connect(setupBall)
