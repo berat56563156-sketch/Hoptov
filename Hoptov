@@ -2,6 +2,7 @@ local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footag
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 -- // Save File and Discord Config
 local SAVE_FILE = "Hoptov_BallSettings.json"
@@ -11,10 +12,12 @@ local DISCORD_LINK = "https://discord.gg/jf7h9R8Br"
 local BallSettings = {
     ExpanderEnabled = true,
     Size = 15,
-    Transparency = 0.5, -- 0 ile 1 arasında tutuluyor
+    Transparency = 0.5,
     AutoGK = false,
     GKRange = 20,
-    GKCooldown = 1
+    GKCooldown = 1,
+    ShootEnabled = true, -- Auto Shoot Aç/Kapat durumu
+    ShootOffset = 0
 }
 
 -- // Save Settings Function
@@ -38,10 +41,12 @@ local function loadSettings()
         if success and type(decoded) == "table" then
             BallSettings.ExpanderEnabled = decoded.ExpanderEnabled ~= nil and decoded.ExpanderEnabled or true
             BallSettings.Size = math.clamp(decoded.Size or 15, 1, 30)
-            BallSettings.Transparency = math.clamp(decoded.Transparency or 0.5, 0, 1) -- 0-1 arası kontrol
+            BallSettings.Transparency = math.clamp(decoded.Transparency or 0.5, 0, 1)
             BallSettings.AutoGK = decoded.AutoGK or false
             BallSettings.GKRange = decoded.GKRange or 20
             BallSettings.GKCooldown = math.clamp(decoded.GKCooldown or 1, 1, 5)
+            BallSettings.ShootEnabled = decoded.ShootEnabled ~= nil and decoded.ShootEnabled or true
+            BallSettings.ShootOffset = math.clamp(decoded.ShootOffset or 0, -15, 15)
         end
     end
 end
@@ -51,7 +56,7 @@ loadSettings()
 
 -- // Update All Balls Globally
 local function updateAllBalls()
-    for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+    for _, obj in ipairs(Workspace:GetDescendants()) do
         if obj:IsA("BasePart") and obj.Name == "Ball" then
             if BallSettings.ExpanderEnabled then
                 obj.Size = Vector3.new(BallSettings.Size, BallSettings.Size, BallSettings.Size)
@@ -149,7 +154,6 @@ Tab:Slider({
 
 Tab:Space()
 
--- Slider 0-100 gösterir ama arka planda değeri 0-1 arasına çevirir
 Tab:Slider({
     Title = "Ball Transparency (%)",
     Step = 1,
@@ -159,7 +163,7 @@ Tab:Slider({
         Default = BallSettings.Transparency * 100,
     },
     Callback = function(value)
-        BallSettings.Transparency = value / 100 -- Oran 0 ile 1 arasına çekildi
+        BallSettings.Transparency = value / 100
         saveSettings()
         if BallSettings.ExpanderEnabled then
             updateAllBalls()
@@ -213,10 +217,90 @@ Tab:Slider({
     end
 })
 
+Tab:Space()
+
+-- ==========================================
+--  AUTO SHOOT AIM (SLIDER TARGET) SETTINGS
+-- ==========================================
+-- Auto Shoot Master Switch (Açma/Kapama Butonu)
+Tab:Toggle({
+    Title = "Auto Shoot",
+    Value = BallSettings.ShootEnabled,
+    Callback = function(state)
+        BallSettings.ShootEnabled = state
+        saveSettings()
+    end
+})
+
+Tab:Space()
+
+Tab:Slider({
+    Title = "Shoot Direction (Left <-> Right)",
+    Step = 1,
+    Value = {
+        Min = 0,
+        Max = 30,
+        Default = BallSettings.ShootOffset + 15,
+    },
+    Callback = function(value)
+        local calculatedOffset = value - 15
+        BallSettings.ShootOffset = calculatedOffset
+        saveSettings()
+    end
+})
+
+-- ==========================================
+--  AUTO SHOOT ENGINE & VISUALIZER LOGIC
+-- ==========================================
+local localPlayer = Players.LocalPlayer
+
+local stadium = Workspace:WaitForChild("Stadium", 5)
+local fields = stadium and stadium:WaitForChild("Fields", 5)
+local field1 = fields and fields:WaitForChild("1", 5)
+local hitboxes = field1 and field1:WaitForChild("Hitboxes", 5)
+local goals = hitboxes and hitboxes:WaitForChild("Goals", 5)
+
+local awayGoal = goals and goals:WaitForChild("Away", 3)
+local homeGoal = goals and goals:WaitForChild("Home", 3)
+
+local targetVisualizer = Workspace:FindFirstChild("SliderTargetVisualizer") or Instance.new("Part")
+targetVisualizer.Size = Vector3.new(1.8, 1.8, 1.8)
+targetVisualizer.Shape = Enum.PartType.Ball
+targetVisualizer.Color = Color3.fromRGB(255, 0, 0)
+targetVisualizer.Material = Enum.Material.Neon
+targetVisualizer.Transparency = 0.4
+targetVisualizer.Anchored = true
+targetVisualizer.CanCollide = false
+targetVisualizer.Name = "SliderTargetVisualizer"
+targetVisualizer.Parent = Workspace
+
+local function getEnemyGoal()
+    local playerTeam = localPlayer.Team
+    if playerTeam and awayGoal and homeGoal then
+        local teamName = playerTeam.Name:lower()
+        if string.find(teamName, "home") or string.find(teamName, "mavi") or string.find(teamName, "blue") then
+            return awayGoal
+        elseif string.find(teamName, "away") or string.find(teamName, "kirmizi") or string.find(teamName, "red") then
+            return homeGoal
+        end
+    end
+    return awayGoal
+end
+
+-- RenderStepped: UI durumu açık/kapalı algılamasına göre görseli düzenler
+RunService.RenderStepped:Connect(function()
+    local targetGoal = getEnemyGoal()
+    if targetGoal and BallSettings.ShootEnabled then
+        targetVisualizer.Transparency = 0.4 -- Görünür yap
+        targetVisualizer.Position = targetGoal.Position + (targetGoal.CFrame.LookVector * BallSettings.ShootOffset)
+    else
+        targetVisualizer.Transparency = 1 -- Gizle
+    end
+end)
+
 -- ==========================================
 --  AUTO GK CODE & BALL BACKGROUND LOGIC
 -- ==========================================
-local player = Players.LocalPlayer
 local targetName = "Ball"
 local lastPressed = 0
 
@@ -224,21 +308,21 @@ local sagAnimId = "rbxassetid://130737929982335"
 local solAnimId = "rbxassetid://97298506180835"
 
 local kickRemote = game:GetService("ReplicatedStorage")
-    :WaitForChild("Remotes")
-    :WaitForChild("Game")
-    :WaitForChild("Touch")
-    :WaitForChild("Kick")
+    :WaitForChild("Remotes", 5)
+    :WaitForChild("Game", 5)
+    :WaitForChild("Touch", 5)
+    :WaitForChild("Kick", 5)
 
 local function getClosestTeammate()
     local closestPlayer = nil
     local shortestDistance = math.huge
-    local myChar = player.Character
+    local myChar = localPlayer.Character
     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
     
     if not myRoot then return nil end
 
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= player and p.Team == player.Team then
+        if p ~= localPlayer and p.Team == localPlayer.Team then
             local pChar = p.Character
             local pRoot = pChar and pChar:FindFirstChild("HumanoidRootPart")
             local pHum = pChar and pChar:FindFirstChildOfClass("Humanoid")
@@ -256,7 +340,7 @@ local function getClosestTeammate()
 end
 
 local function playAnim(animId)
-    local character = player.Character
+    local character = localPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if not humanoid then return end
 
@@ -268,7 +352,7 @@ local function playAnim(animId)
 end
 
 local function handleTackle(ballObject)
-    local character = player.Character
+    local character = localPlayer.Character
     if not character then return end
     
     local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
@@ -309,38 +393,42 @@ local function handleTackle(ballObject)
     end)
 end
 
--- 1. Heartbeat Loop: Distance Tracking & Auto GK
+-- Auto GK Kaleci Döngüsü
 RunService.Heartbeat:Connect(function()
     if not BallSettings.AutoGK then return end
     
-    local character = player.Character
+    local character = localPlayer.Character
     if not character then return end
     
     local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
     if not humanoidRootPart then return end
 
-    local footballsFolder = workspace:FindFirstChild("Footballs")
+    local footballsFolder = Workspace:FindFirstChild("Footballs")
     local ball = nil
     
     if footballsFolder then
         ball = footballsFolder:FindFirstChild(targetName)
     else
-        ball = workspace:FindFirstChild(targetName)
+        ball = Workspace:FindFirstChild(targetName)
     end
 
     if ball and ball:IsA("BasePart") then
-        local distance = (humanoidRootPart.Position - ball.Position).Magnitude
+        local ballVelocity = ball.AssemblyLinearVelocity.Magnitude
         
-        if distance <= BallSettings.GKRange then
-            if tick() - lastPressed > BallSettings.GKCooldown then
-                lastPressed = tick()
-                handleTackle(ball)
+        if ballVelocity > 0 then
+            local distance = (humanoidRootPart.Position - ball.Position).Magnitude
+            
+            if distance <= BallSettings.GKRange then
+                if tick() - lastPressed > BallSettings.GKCooldown then
+                    lastPressed = tick()
+                    handleTackle(ball)
+                end
             end
         end
     end
 end)
 
--- 2. Size & Transparency Handler for New/Existing Balls
+-- Top Büyütme Döngüsü
 local function setupBall(ball)
     if not (ball:IsA("BasePart") and ball.Name == "Ball") then
         return
@@ -362,7 +450,35 @@ local function setupBall(ball)
     end)
 end
 
-for _, obj in ipairs(workspace:GetDescendants()) do
+for _, obj in ipairs(Workspace:GetDescendants()) do
     setupBall(obj)
 end
-workspace.DescendantAdded:Connect(setupBall)
+Workspace.DescendantAdded:Connect(setupBall)
+
+-- ==========================================
+--  HOOKING SYSTEM (AUTO SHOOT TOGGLE ENTEGRELİ)
+-- ==========================================
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    local args = {...}
+
+    if method == "InvokeServer" and self.Name == "Touch" then
+        -- Eğer şut paketi yakalandıysa ve Auto Shoot toggle butonu AKTİF ise yönlendir
+        if BallSettings.ShootEnabled and args[1] and type(args[1]) == "table" and args[1][2] == "Shoot" then
+            
+            local rootPart = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local enemyGoal = getEnemyGoal()
+            
+            if rootPart and enemyGoal then
+                local targetPosition = enemyGoal.Position + (enemyGoal.CFrame.LookVector * BallSettings.ShootOffset)
+                local forcedCFrame = CFrame.lookAt(rootPart.Position, targetPosition)
+
+                args[1][5] = forcedCFrame     
+                args[1][6] = targetPosition   
+            end
+        end
+    end
+
+    return oldNamecall(self, unpack(args))
+end)
