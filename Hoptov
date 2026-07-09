@@ -1,5 +1,7 @@
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 
 -- // Save File and Discord Config
 local SAVE_FILE = "Hoptov_BallSettings.json"
@@ -7,8 +9,12 @@ local DISCORD_LINK = "https://discord.gg/jf7h9R8Br"
 
 -- // Default Settings
 local BallSettings = {
+    ExpanderEnabled = true,
     Size = 15,
-    Transparency = 0.5
+    Transparency = 0.5, -- 0 ile 1 arasında tutuluyor
+    AutoGK = false,
+    GKRange = 20,
+    GKCooldown = 1
 }
 
 -- // Save Settings Function
@@ -30,8 +36,12 @@ local function loadSettings()
             return HttpService:JSONDecode(readfile(SAVE_FILE))
         end)
         if success and type(decoded) == "table" then
+            BallSettings.ExpanderEnabled = decoded.ExpanderEnabled ~= nil and decoded.ExpanderEnabled or true
             BallSettings.Size = math.clamp(decoded.Size or 15, 1, 30)
-            BallSettings.Transparency = decoded.Transparency or 0.5
+            BallSettings.Transparency = math.clamp(decoded.Transparency or 0.5, 0, 1) -- 0-1 arası kontrol
+            BallSettings.AutoGK = decoded.AutoGK or false
+            BallSettings.GKRange = decoded.GKRange or 20
+            BallSettings.GKCooldown = math.clamp(decoded.GKCooldown or 1, 1, 5)
         end
     end
 end
@@ -39,21 +49,35 @@ end
 -- Load previous configurations on startup
 loadSettings()
 
+-- // Update All Balls Globally
+local function updateAllBalls()
+    for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Name == "Ball" then
+            if BallSettings.ExpanderEnabled then
+                obj.Size = Vector3.new(BallSettings.Size, BallSettings.Size, BallSettings.Size)
+                obj.Transparency = BallSettings.Transparency
+            else
+                obj.Size = Vector3.new(2, 2, 2)
+                obj.Transparency = 0
+            end
+        end
+    end
+end
+
 -- // Window and Tab Setup
 local Window = WindUI:CreateWindow({
     Title = "Ball Hitbox Expander | Made by Hoptov",
     Icon = "star",
     Theme = "Dark",
     
-    -- // Open Button Configs (Updated to "Hoptov" and Scale 1)
     OpenButton = {
-        Title = "Hoptov", -- Changes text to "Hoptov"
+        Title = "Hoptov",
         CornerRadius = UDim.new(1, 0),
         StrokeThickness = 2,
         Enabled = true,
         Draggable = true,
         OnlyMobile = false,
-        Scale = 1, -- Set scale to 1
+        Scale = 1,
 
         Color = ColorSequence.new(
             Color3.fromHex("#30FF6A"),
@@ -91,7 +115,21 @@ Tab:Button({
 
 Tab:Space()
 
--- // Size Adjustment Slider (Max 30)
+-- ==========================================
+--  BALL EXPANDER SETTINGS
+-- ==========================================
+Tab:Toggle({
+    Title = "Ball Hitbox Expander",
+    Value = BallSettings.ExpanderEnabled,
+    Callback = function(state)
+        BallSettings.ExpanderEnabled = state
+        saveSettings()
+        updateAllBalls()
+    end
+})
+
+Tab:Space()
+
 Tab:Slider({
     Title = "Ball Size",
     Step = 1,
@@ -102,21 +140,18 @@ Tab:Slider({
     },
     Callback = function(value)
         BallSettings.Size = value
-        saveSettings() -- Save on changes
-        
-        for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
-            if obj:IsA("BasePart") and obj.Name == "Ball" then
-                obj.Size = Vector3.new(value, value, value)
-            end
+        saveSettings()
+        if BallSettings.ExpanderEnabled then
+            updateAllBalls()
         end
     end,
 })
 
 Tab:Space()
 
--- // Transparency Adjustment Slider
+-- Slider 0-100 gösterir ama arka planda değeri 0-1 arasına çevirir
 Tab:Slider({
-    Title = "Ball Transparency",
+    Title = "Ball Transparency (%)",
     Step = 1,
     Value = {
         Min = 0,
@@ -124,28 +159,202 @@ Tab:Slider({
         Default = BallSettings.Transparency * 100,
     },
     Callback = function(value)
-        local convertedTrans = value / 100
-        BallSettings.Transparency = convertedTrans
-        saveSettings() -- Save on changes
-        
-        for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
-            if obj:IsA("BasePart") and obj.Name == "Ball" then
-                obj.Transparency = convertedTrans
-            end
+        BallSettings.Transparency = value / 100 -- Oran 0 ile 1 arasına çekildi
+        saveSettings()
+        if BallSettings.ExpanderEnabled then
+            updateAllBalls()
         end
     end,
 })
 
--- // Background Ball Control Function
+Tab:Space()
+
+-- ==========================================
+--  AUTO GK (AUTO TACKLE) SETTINGS
+-- ==========================================
+Tab:Toggle({
+    Title = "Auto GK",
+    Value = BallSettings.AutoGK,
+    Callback = function(state)
+        BallSettings.AutoGK = state
+        saveSettings()
+    end
+})
+
+Tab:Space()
+
+Tab:Slider({
+    Title = "Auto GK Range",
+    Step = 1,
+    Value = {
+        Min = 5,
+        Max = 50,
+        Default = BallSettings.GKRange,
+    },
+    Callback = function(value)
+        BallSettings.GKRange = value
+        saveSettings()
+    end
+})
+
+Tab:Space()
+
+Tab:Slider({
+    Title = "Auto GK Cooldown (Seconds)",
+    Step = 1,
+    Value = {
+        Min = 1,
+        Max = 5,
+        Default = BallSettings.GKCooldown,
+    },
+    Callback = function(value)
+        BallSettings.GKCooldown = value
+        saveSettings()
+    end
+})
+
+-- ==========================================
+--  AUTO GK CODE & BALL BACKGROUND LOGIC
+-- ==========================================
+local player = Players.LocalPlayer
+local targetName = "Ball"
+local lastPressed = 0
+
+local sagAnimId = "rbxassetid://130737929982335"
+local solAnimId = "rbxassetid://97298506180835"
+
+local kickRemote = game:GetService("ReplicatedStorage")
+    :WaitForChild("Remotes")
+    :WaitForChild("Game")
+    :WaitForChild("Touch")
+    :WaitForChild("Kick")
+
+local function getClosestTeammate()
+    local closestPlayer = nil
+    local shortestDistance = math.huge
+    local myChar = player.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    
+    if not myRoot then return nil end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player and p.Team == player.Team then
+            local pChar = p.Character
+            local pRoot = pChar and pChar:FindFirstChild("HumanoidRootPart")
+            local pHum = pChar and pChar:FindFirstChildOfClass("Humanoid")
+            
+            if pRoot and pHum and pHum.Health > 0 then
+                local distance = (myRoot.Position - pRoot.Position).Magnitude
+                if distance < shortestDistance then
+                    shortestDistance = distance
+                    closestPlayer = pRoot
+                end
+            end
+        end
+    end
+    return closestPlayer
+end
+
+local function playAnim(animId)
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+
+    local anim = Instance.new("Animation")
+    anim.AnimationId = animId
+    
+    local track = humanoid:LoadAnimation(anim)
+    track:Play()
+end
+
+local function handleTackle(ballObject)
+    local character = player.Character
+    if not character then return end
+    
+    local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoidRootPart then return end
+
+    local localPos = humanoidRootPart.CFrame:PointToObjectSpace(ballObject.Position)
+    
+    if localPos.X > 0 then
+        playAnim(sagAnimId)
+    else
+        playAnim(solAnimId)
+    end
+
+    local targetDirection = humanoidRootPart.CFrame.LookVector
+    local closestTeammateRoot = getClosestTeammate()
+    
+    if closestTeammateRoot then
+        targetDirection = (closestTeammateRoot.Position - humanoidRootPart.Position).Unit
+    end
+
+    local args = {
+        [1] = {
+            [1] = ballObject,
+            [2] = "Dive",
+            [3] = 0.04,
+            [4] = {
+                ["Right"] = false,
+                ["Ground"] = false,
+                ["Left"] = false
+            },
+            [5] = humanoidRootPart.CFrame,
+            [6] = vector.create(targetDirection.X, targetDirection.Y, targetDirection.Z)
+        }
+    }
+
+    pcall(function()
+        kickRemote:FireServer(unpack(args))
+    end)
+end
+
+-- 1. Heartbeat Loop: Distance Tracking & Auto GK
+RunService.Heartbeat:Connect(function()
+    if not BallSettings.AutoGK then return end
+    
+    local character = player.Character
+    if not character then return end
+    
+    local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoidRootPart then return end
+
+    local footballsFolder = workspace:FindFirstChild("Footballs")
+    local ball = nil
+    
+    if footballsFolder then
+        ball = footballsFolder:FindFirstChild(targetName)
+    else
+        ball = workspace:FindFirstChild(targetName)
+    end
+
+    if ball and ball:IsA("BasePart") then
+        local distance = (humanoidRootPart.Position - ball.Position).Magnitude
+        
+        if distance <= BallSettings.GKRange then
+            if tick() - lastPressed > BallSettings.GKCooldown then
+                lastPressed = tick()
+                handleTackle(ball)
+            end
+        end
+    end
+end)
+
+-- 2. Size & Transparency Handler for New/Existing Balls
 local function setupBall(ball)
     if not (ball:IsA("BasePart") and ball.Name == "Ball") then
         return
     end
 
-    ball.Size = Vector3.new(BallSettings.Size, BallSettings.Size, BallSettings.Size)
-    ball.Transparency = BallSettings.Transparency
-    ball.CanCollide = false
+    if BallSettings.ExpanderEnabled then
+        ball.Size = Vector3.new(BallSettings.Size, BallSettings.Size, BallSettings.Size)
+        ball.Transparency = BallSettings.Transparency
+    else
+        ball.Size = Vector3.new(2, 2, 2)
+        ball.Transparency = 0
+    end
 
+    ball.CanCollide = false
     ball:GetPropertyChangedSignal("CanCollide"):Connect(function()
         if ball.Parent and ball.CanCollide then
             ball.CanCollide = false
@@ -153,8 +362,7 @@ local function setupBall(ball)
     end)
 end
 
--- Process existing balls and listen for new ones
-for _, obj in ipairs(game:GetService("Workspace"):GetDescendants()) do
+for _, obj in ipairs(workspace:GetDescendants()) do
     setupBall(obj)
 end
-game:GetService("Workspace").DescendantAdded:Connect(setupBall)
+workspace.DescendantAdded:Connect(setupBall)
